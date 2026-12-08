@@ -1,5 +1,21 @@
 {
   "schema_version": 1,
   "repository": "AiLoverDevq/vesper-fetch",
-  "items": []
+  "items": [
+    {
+      "id": "48085048532",
+      "name": "python.gitignore",
+      "mode": "url",
+      "tool": null,
+      "version": null,
+      "path": "smoke/python.gitignore",
+      "stored_path": "downloads/smoke/python.gitignore",
+      "storage": "git",
+      "bytes": 4728,
+      "sha256": "fe9573d53dbdfd4d37379dc9f6b2c22a3fa745dabeadee0c4e50258275821e78",
+      "source_url": "https://raw.githubusercontent.com/github/gitignore/main/Python.gitignore",
+      "download_url": "https://raw.githubusercontent.com/AiLoverDevq/vesper-fetch/main/downloads/smoke/python.gitignore",
+      "created_at": "1"
+    }
+  ]
 }
