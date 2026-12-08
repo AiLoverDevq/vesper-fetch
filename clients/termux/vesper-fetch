@@ -44,37 +44,61 @@ def find_item(item_id):
 def validate_item(item):
     url=item.get("download_url","")
     p=urllib.parse.urlsplit(url)
-    allowed=(p.scheme=="https" and p.username is None and p.password is None and
+    allowed=(p.scheme=="https" and p.username is None and p.password is None and p.port in (None,443) and
+             not any(ord(c)<32 or ord(c)==127 for c in url) and
              ((p.hostname=="raw.githubusercontent.com" and p.path.startswith("/AiLoverDevq/vesper-fetch/")) or
               (p.hostname=="github.com" and p.path.startswith("/AiLoverDevq/vesper-fetch/releases/download/"))))
     if not allowed: raise SystemExit("Untrusted download URL in metadata; refusing transfer")
     sha=item.get("sha256","")
     if not re.fullmatch(r"[0-9a-f]{64}",sha): raise SystemExit("Invalid SHA-256 in metadata")
     size=item.get("bytes")
-    if not isinstance(size,int) or size<0 or size>MAX_BYTES: raise SystemExit("Invalid file size in metadata")
+    if type(size) is not int or size<0 or size>MAX_BYTES: raise SystemExit("Invalid file size in metadata")
     return size
 def fetch_to_daytona(item):
+    import shlex
     item_id=str(item["id"]); filename=pathlib.PurePosixPath(item.get("path") or item["name"]).name
+    if not re.fullmatch(r"[0-9]+",item_id): raise SystemExit("Invalid item ID in metadata")
     if not re.fullmatch(r"[A-Za-z0-9._+-]+",filename): raise SystemExit("Unsafe filename in metadata")
     expected_size=validate_item(item)
     folder=f"{REMOTE_HOME}/.cache/vesper-fetch/{item_id}"
     dest=f"{folder}/{filename}"; tmp=dest+".partial"
-    call(["daytona","ssh","Compiler","--","mkdir","-p",folder])
-    call(["daytona","ssh","Compiler","--","curl","--fail","--location","--silent","--show-error",
-          "--retry","5","--retry-all-errors","--retry-delay","2","--connect-timeout","20",
-          "--max-time","0","--max-redirs","5","--max-filesize",str(expected_size),
-          "--proto","=https","--proto-redir","=https","--output",tmp,item["download_url"]])
-    result=subprocess.run(["daytona","ssh","Compiler","--","sha256sum",tmp],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
-    if result.stdout: print(result.stdout,end="")
-    match=re.match(r"([0-9a-f]{64})",result.stdout.strip())
-    size_result=subprocess.run(["daytona","ssh","Compiler","--","stat","-c","%s",tmp],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
-    try: actual_size=int(size_result.stdout.strip())
-    except ValueError: actual_size=-1
-    if result.returncode or not match or match.group(1)!=item["sha256"] or actual_size!=expected_size:
-        call(["daytona","ssh","Compiler","--","rm","-f",tmp],check=False)
-        raise SystemExit("Integrity check failed (SHA-256/size); file was not installed")
-    call(["daytona","ssh","Compiler","--","mv","-f",tmp,dest])
-    return dest
+    remote_code = """import hashlib,json,os,subprocess,sys
+url,tmp,dest,expected_sha,expected_size=sys.argv[1:]
+expected_size=int(expected_size)
+os.makedirs(os.path.dirname(dest),exist_ok=True)
+try:
+    args=["curl","--fail","--location","--silent","--show-error","--retry","5","--retry-all-errors","--retry-delay","2","--connect-timeout","20","--max-time","0","--max-redirs","5","--max-filesize",str(expected_size),"--proto","=https","--proto-redir","=https","--output",tmp,url]
+    subprocess.run(args,check=True)
+    digest=hashlib.sha256()
+    with open(tmp,"rb") as stream:
+        for block in iter(lambda:stream.read(1024*1024),b""): digest.update(block)
+    actual_size=os.path.getsize(tmp)
+    actual_sha=digest.hexdigest()
+    if actual_size!=expected_size or actual_sha!=expected_sha:
+        raise ValueError("SHA-256 or byte-size mismatch")
+    os.replace(tmp,dest)
+    print(json.dumps({"path":dest,"bytes":actual_size,"sha256":actual_sha}))
+except Exception:
+    try: os.unlink(tmp)
+    except FileNotFoundError: pass
+    raise
+"""
+    remote_args=[item["download_url"],tmp,dest,item["sha256"],str(expected_size)]
+    remote_command="python3 -c "+shlex.quote(remote_code)+" "+" ".join(shlex.quote(x) for x in remote_args)
+    cmd=["daytona","ssh","Compiler","--",remote_command]
+    for attempt in range(3):
+        result=subprocess.run(cmd,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+        if result.stdout: print(result.stdout,end="")
+        if result.returncode==0:
+            for line in result.stdout.splitlines():
+                try: payload=json.loads(line)
+                except (ValueError,TypeError): continue
+                if payload.get("path")==dest and payload.get("bytes")==expected_size and payload.get("sha256")==item["sha256"]:
+                    return dest
+        if attempt<2:
+            print(f"Daytona transfer attempt {attempt+1} failed; retrying...")
+            time.sleep(2**attempt)
+    raise SystemExit("Daytona transfer failed after 3 attempts; no unverified file was promoted")
 def main():
     p=argparse.ArgumentParser(prog="vesper-fetch",description="Reliable downloader and transfer manager for VSP OPS / Daytona")
     s=p.add_subparsers(dest="action",required=True)
