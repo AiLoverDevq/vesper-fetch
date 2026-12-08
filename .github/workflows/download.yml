@@ -56,7 +56,8 @@ jobs:
               dest=os.environ.get("INPUT_DESTINATION") or data["destination"]+"/"+data["filename"]
           else:
               url=os.environ.get("INPUT_URL","").strip(); p=urllib.parse.urlsplit(url)
-              if p.scheme!="https" or not p.hostname: raise SystemExit("Only public HTTPS URLs are accepted")
+              if any(ord(c)<32 or ord(c)==127 for c in url): raise SystemExit("URL contains control characters")
+              if p.scheme!="https" or not p.hostname or p.username or p.password or p.port not in (None,443): raise SystemExit("Only public HTTPS URLs on port 443 are accepted")
               filename=pathlib.PurePosixPath(urllib.parse.unquote(p.path)).name
               if not filename: raise SystemExit("URL must identify a file")
               dest=os.environ.get("INPUT_DESTINATION") or filename
@@ -73,8 +74,17 @@ jobs:
           FETCH_URL: ${{ steps.resolve.outputs.url }}
           FILENAME: ${{ steps.resolve.outputs.filename }}
         run: |
-          python scripts/download.py "$FETCH_URL" "$RUNNER_TEMP/$FILENAME" > "$RUNNER_TEMP/result.json"
-          cat "$RUNNER_TEMP/result.json"
+          for attempt in 1 2 3; do
+            if python scripts/download.py "$FETCH_URL" "$RUNNER_TEMP/$FILENAME" > "$RUNNER_TEMP/result.json"; then
+              cat "$RUNNER_TEMP/result.json"
+              exit 0
+            fi
+            echo "Download attempt $attempt failed."
+            rm -f "$RUNNER_TEMP/$FILENAME" "$RUNNER_TEMP/$FILENAME".*.partial
+            if [ "$attempt" -lt 3 ]; then sleep $((attempt * 5)); fi
+          done
+          echo "Download failed after 3 attempts." >&2
+          exit 1
       - name: Publish large file as a Release asset
         id: release
         env:

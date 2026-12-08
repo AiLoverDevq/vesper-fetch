@@ -1,0 +1,164 @@
+#!/data/data/com.termux/files/usr/bin/python
+import argparse,base64,hashlib,json,pathlib,re,subprocess,sys,time,urllib.parse
+REPO="AiLoverDevq/vesper-fetch"; REMOTE_HOME="/home/daytona"
+MAX_BYTES=1800*1024*1024
+def call(cmd,check=True):
+    p=subprocess.run(cmd,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+    if p.stdout: print(p.stdout,end="")
+    if check and p.returncode: raise SystemExit(p.returncode)
+    return p
+def quiet(cmd):
+    p=subprocess.run(cmd,text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+    if p.returncode: raise RuntimeError(p.stderr.strip() or p.stdout.strip())
+    return p.stdout.strip()
+def dispatch(mode,**fields):
+    cmd=["gh","workflow","run","download.yml","-R",REPO,"-f",f"mode={mode}"]
+    for k,v in fields.items():
+        if v is not None and str(v)!="": cmd += ["-f",f"{k}={v}"]
+    started=time.time()
+    p=subprocess.run(cmd,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+    if p.returncode: print(p.stdout,end=""); raise SystemExit(p.returncode)
+    print(p.stdout.strip() or "Workflow dispatched.")
+    m=re.search(r"/actions/runs/([0-9]+)",p.stdout)
+    if m: return m.group(1)
+    for _ in range(30):
+        try:
+            rows=json.loads(quiet(["gh","run","list","-R",REPO,"--workflow","download.yml","--event","workflow_dispatch","--limit","10","--json","databaseId,createdAt"]))
+            recent=sorted(rows,key=lambda x:x.get("createdAt",""),reverse=True)
+            for row in recent:
+                from datetime import datetime
+                created=datetime.fromisoformat(row["createdAt"].replace("Z","+00:00")).timestamp()
+                if created>=started-3: return str(row["databaseId"])
+        except Exception: pass
+        time.sleep(1)
+    return None
+def watch(run_id):
+    if run_id: call(["gh","run","watch",str(run_id),"-R",REPO,"--exit-status"])
+def get_index():
+    raw=quiet(["gh","api",f"repos/{REPO}/contents/metadata/index.json","--jq",".content"])
+    return json.loads(base64.b64decode(raw).decode())
+def find_item(item_id):
+    for x in get_index().get("items",[]):
+        if str(x.get("id"))==str(item_id): return x
+    raise SystemExit("Item not found in metadata/index.json: "+str(item_id))
+def validate_item(item):
+    url=item.get("download_url","")
+    p=urllib.parse.urlsplit(url)
+    allowed=(p.scheme=="https" and p.username is None and p.password is None and
+             ((p.hostname=="raw.githubusercontent.com" and p.path.startswith("/AiLoverDevq/vesper-fetch/")) or
+              (p.hostname=="github.com" and p.path.startswith("/AiLoverDevq/vesper-fetch/releases/download/"))))
+    if not allowed: raise SystemExit("Untrusted download URL in metadata; refusing transfer")
+    sha=item.get("sha256","")
+    if not re.fullmatch(r"[0-9a-f]{64}",sha): raise SystemExit("Invalid SHA-256 in metadata")
+    size=item.get("bytes")
+    if not isinstance(size,int) or size<0 or size>MAX_BYTES: raise SystemExit("Invalid file size in metadata")
+    return size
+def fetch_to_daytona(item):
+    item_id=str(item["id"]); filename=pathlib.PurePosixPath(item.get("path") or item["name"]).name
+    if not re.fullmatch(r"[A-Za-z0-9._+-]+",filename): raise SystemExit("Unsafe filename in metadata")
+    expected_size=validate_item(item)
+    folder=f"{REMOTE_HOME}/.cache/vesper-fetch/{item_id}"
+    dest=f"{folder}/{filename}"; tmp=dest+".partial"
+    call(["daytona","ssh","Compiler","--","mkdir","-p",folder])
+    call(["daytona","ssh","Compiler","--","curl","--fail","--location","--silent","--show-error",
+          "--retry","5","--retry-all-errors","--retry-delay","2","--connect-timeout","20",
+          "--max-time","0","--max-redirs","5","--max-filesize",str(expected_size),
+          "--proto","=https","--proto-redir","=https","--output",tmp,item["download_url"]])
+    result=subprocess.run(["daytona","ssh","Compiler","--","sha256sum",tmp],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+    if result.stdout: print(result.stdout,end="")
+    match=re.match(r"([0-9a-f]{64})",result.stdout.strip())
+    size_result=subprocess.run(["daytona","ssh","Compiler","--","stat","-c","%s",tmp],text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+    try: actual_size=int(size_result.stdout.strip())
+    except ValueError: actual_size=-1
+    if result.returncode or not match or match.group(1)!=item["sha256"] or actual_size!=expected_size:
+        call(["daytona","ssh","Compiler","--","rm","-f",tmp],check=False)
+        raise SystemExit("Integrity check failed (SHA-256/size); file was not installed")
+    call(["daytona","ssh","Compiler","--","mv","-f",tmp,dest])
+    return dest
+def main():
+    p=argparse.ArgumentParser(prog="vesper-fetch",description="Reliable downloader and transfer manager for VSP OPS / Daytona")
+    s=p.add_subparsers(dest="action",required=True)
+    d=s.add_parser("download",help="Download a public HTTPS URL through GitHub Actions")
+    d.add_argument("url"); d.add_argument("--to",default=""); d.add_argument("--wait",action="store_true")
+    t=s.add_parser("prepare",help="Resolve and download a development tool")
+    choices=["gradle","temurin","node","android-platform-tools","android-command-line-tools","android-platform","android-build-tools"]
+    t.add_argument("tool",choices=choices); t.add_argument("--version",default=""); t.add_argument("--wait",action="store_true")
+    i=s.add_parser("install",help="Prepare, transfer and install a tool in Daytona Compiler")
+    i.add_argument("tool",choices=choices); i.add_argument("--version",default="")
+    s.add_parser("tools",help="List supported tool integrations")
+    s.add_parser("status",help="Show recent GitHub Actions download jobs")
+    s.add_parser("list",help="List published downloads")
+    s.add_parser("sync",help="Clone/update the public library in Daytona")
+    g=s.add_parser("get",help="Transfer a published item to Daytona by ID"); g.add_argument("id")
+    q=s.add_parser("pull",help="Download a file from Daytona to this Termux device")
+    q.add_argument("remote",help="Absolute remote file path in the Daytona workspace")
+    q.add_argument("--to",required=True,help="Destination path on this Termux device")
+    q.add_argument("--sha256",default="",help="Optional expected SHA-256")
+    q.add_argument("--max-bytes",type=int,default=MAX_BYTES)
+    a=p.parse_args()
+    if a.action=="tools":
+        print("gradle [--version X]                 Gradle distribution")
+        print("temurin [--version 21]                Eclipse Temurin JDK (Linux x64)")
+        print("node [--version X.Y.Z]                Node.js LTS (Linux x64)")
+        print("android-platform-tools                adb / fastboot")
+        print("android-command-line-tools            sdkmanager")
+        print("android-platform [--version N]        Latest Android SDK platform")
+        print("android-build-tools [--version X.Y.Z] Latest stable Android Build Tools")
+    elif a.action=="download":
+        rid=dispatch("url",url=a.url,destination=a.to)
+        if a.wait: watch(rid)
+        else: print("Run ID:",rid or "check vesper-fetch status")
+    elif a.action=="prepare":
+        rid=dispatch("tool",tool=a.tool,version=a.version)
+        if a.wait: watch(rid)
+        else: print("Run ID:",rid or "check vesper-fetch status")
+    elif a.action=="status": call(["gh","run","list","-R",REPO,"--workflow","download.yml","--limit","10"])
+    elif a.action=="list":
+        for x in get_index().get("items",[]):
+            print(f'{x["id"]:>10}  {x.get("tool") or "url":24} {x.get("version") or "":10} {x["bytes"]:>12}  {x["path"]}')
+    elif a.action=="sync":
+        repo_url=f"https://github.com/{REPO}.git"; path=REMOTE_HOME+"/vesper-fetch"
+        exists=subprocess.run(["daytona","ssh","Compiler","--","test","-d",path+"/.git"],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+        if exists.returncode==0: call(["daytona","ssh","Compiler","--","git","-C",path,"pull","--ff-only"])
+        else: call(["daytona","ssh","Compiler","--","git","clone","--depth","1",repo_url,path])
+    elif a.action=="get":
+        item=find_item(a.id); print("Daytona file:",fetch_to_daytona(item))
+    elif a.action=="pull":
+        if not 1<=a.max_bytes<=MAX_BYTES: raise SystemExit("--max-bytes must be between 1 and 1.8 GB")
+        remote=pathlib.PurePosixPath(a.remote)
+        allowed=(str(remote).startswith("/home/daytona/Vesper/") or
+                 str(remote).startswith("/home/daytona/.cache/vesper-fetch/") or
+                 str(remote).startswith("/tmp/vesper-"))
+        if not remote.is_absolute() or ".." in remote.parts or not allowed: raise SystemExit("Remote path is outside approved Daytona download directories")
+        dest=pathlib.Path(a.to).expanduser()
+        dest.parent.mkdir(parents=True,exist_ok=True)
+        tmp=dest.with_name(dest.name+".partial")
+        cmd=["daytona","ssh","--max-bytes",str(a.max_bytes)]
+        if a.sha256: cmd += ["--sha256",a.sha256]
+        cmd += ["--download",str(remote)+":"+str(tmp),"Compiler"]
+        call(cmd)
+        if not tmp.is_file(): raise SystemExit("Daytona transfer did not create the local file")
+        size=tmp.stat().st_size
+        digest_obj=hashlib.sha256()
+        with tmp.open("rb") as stream:
+            for block in iter(lambda: stream.read(1024*1024),b""): digest_obj.update(block)
+        digest=digest_obj.hexdigest()
+        if size>a.max_bytes or (a.sha256 and digest.lower()!=a.sha256.lower()):
+            tmp.unlink(missing_ok=True); raise SystemExit("Downloaded file failed size/SHA-256 validation")
+        tmp.replace(dest)
+        print(f"Downloaded: {dest} ({size} bytes) SHA-256 {digest}")
+    elif a.action=="install":
+        rid=dispatch("tool",tool=a.tool,version=a.version)
+        if not rid: raise SystemExit("Could not determine workflow run ID; check status and retry")
+        watch(rid); item=find_item(rid)
+        if item.get("tool")!=a.tool: raise SystemExit("Workflow metadata does not match requested tool")
+        path=REMOTE_HOME+"/vesper-fetch"
+        exists=subprocess.run(["daytona","ssh","Compiler","--","test","-d",path+"/.git"],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+        if exists.returncode==0: call(["daytona","ssh","Compiler","--","git","-C",path,"pull","--ff-only"])
+        else: call(["daytona","ssh","Compiler","--","git","clone","--depth","1",f"https://github.com/{REPO}.git",path])
+        archive=fetch_to_daytona(item)
+        call(["daytona","ssh","Compiler","--","bash",path+"/scripts/install_tool.sh",a.tool,str(item.get("version") or "latest"),archive])
+        print("Installed in Daytona Compiler:",a.tool,item.get("version"))
+if __name__=="__main__":
+    try: main()
+    except KeyboardInterrupt: print("\\nCancelled."); raise SystemExit(130)
