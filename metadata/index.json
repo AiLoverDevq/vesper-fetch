@@ -3,6 +3,21 @@
   "repository": "AiLoverDevq/vesper-fetch",
   "items": [
     {
+      "id": "48085548915",
+      "name": "gradle-9.9.3-bin.zip",
+      "mode": "tool",
+      "tool": "gradle",
+      "version": "9.9.3",
+      "path": "tools/gradle/9.9.3/gradle-9.9.3-bin.zip",
+      "stored_path": "",
+      "storage": "release",
+      "bytes": 134970743,
+      "sha256": "4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b",
+      "source_url": "https://services.gradle.org/distributions/gradle-9.9.3-bin.zip",
+      "download_url": "https://github.com/AiLoverDevq/vesper-fetch/releases/download/fetch-48085548915/gradle-9.9.3-bin.zip",
+      "created_at": "2"
+    },
+    {
       "id": "48085048532",
       "name": "python.gitignore",
       "mode": "url",
