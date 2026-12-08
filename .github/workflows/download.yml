@@ -1,0 +1,115 @@
+name: Vesper Fetch
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Direct HTTPS download or known tool resolver
+        type: choice
+        options: [url, tool]
+        default: url
+        required: true
+      url:
+        description: Public HTTPS URL (mode=url)
+        type: string
+        required: false
+      destination:
+        description: Relative path or filename
+        type: string
+        required: false
+      tool:
+        description: Tool identifier (mode=tool)
+        type: choice
+        options: [gradle, temurin, node, android-platform-tools, android-command-line-tools, android-platform, android-build-tools]
+        required: false
+      version:
+        description: Optional version; blank selects the current recommended version
+        type: string
+        required: false
+permissions:
+  contents: write
+concurrency:
+  group: vesper-fetch-storage
+  cancel-in-progress: false
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Resolve request
+        id: resolve
+        env:
+          MODE: ${{ inputs.mode }}
+          INPUT_URL: ${{ inputs.url }}
+          INPUT_DESTINATION: ${{ inputs.destination }}
+          INPUT_TOOL: ${{ inputs.tool }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          python - <<'PY'
+          import json,os,pathlib,re,subprocess,urllib.parse
+          mode=os.environ["MODE"]
+          if mode=="tool":
+              cmd=["python","scripts/resolve_tool.py","--tool",os.environ["INPUT_TOOL"]]
+              if os.environ.get("INPUT_VERSION"): cmd += ["--version",os.environ["INPUT_VERSION"]]
+              data=json.loads(subprocess.check_output(cmd,text=True))
+              dest=os.environ.get("INPUT_DESTINATION") or data["destination"]+"/"+data["filename"]
+          else:
+              url=os.environ.get("INPUT_URL","").strip(); p=urllib.parse.urlsplit(url)
+              if p.scheme!="https" or not p.hostname: raise SystemExit("Only public HTTPS URLs are accepted")
+              filename=pathlib.PurePosixPath(urllib.parse.unquote(p.path)).name
+              if not filename: raise SystemExit("URL must identify a file")
+              dest=os.environ.get("INPUT_DESTINATION") or filename
+              data={"url":url,"filename":filename,"tool":"","version":""}
+          dest=dest.replace("\\","/"); parts=pathlib.PurePosixPath(dest).parts
+          if not parts or any(x in ("",".","..") for x in parts) or dest.startswith("/") or not re.fullmatch(r"[A-Za-z0-9._/-]+",dest):
+              raise SystemExit("Unsafe destination path")
+          with open(os.environ["GITHUB_OUTPUT"],"a") as f:
+              for k,v in {"url":data["url"],"filename":pathlib.PurePosixPath(dest).name,"destination":dest,"tool":data.get("tool",""),"version":data.get("version","")}.items(): f.write(f"{k}={v}\n")
+          PY
+      - name: Download and calculate SHA-256
+        id: download
+        env:
+          FETCH_URL: ${{ steps.resolve.outputs.url }}
+          FILENAME: ${{ steps.resolve.outputs.filename }}
+        run: |
+          python scripts/download.py "$FETCH_URL" "$RUNNER_TEMP/$FILENAME" > "$RUNNER_TEMP/result.json"
+          cat "$RUNNER_TEMP/result.json"
+      - name: Publish large file as a Release asset
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          FILENAME: ${{ steps.resolve.outputs.filename }}
+        run: |
+          SIZE=$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["bytes"])' "$RUNNER_TEMP/result.json")
+          if [ "$SIZE" -gt 83886080 ]; then
+            TAG="fetch-$RUN_ID"
+            gh release create "$TAG" "$RUNNER_TEMP/$FILENAME#$FILENAME" --repo "$REPO" --title "Vesper Fetch $RUN_ID" --notes "Automated public download. SHA-256 is recorded in metadata/index.json."
+            URL=$(gh api "repos/$REPO/releases/tags/$TAG" --jq ".assets[] | select(.name==\"$FILENAME\") | .browser_download_url")
+            echo "asset_url=$URL" >> "$GITHUB_OUTPUT"
+          else
+            echo "asset_url=" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Record metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT_JSON: ${{ runner.temp }}/result.json
+          MODE: ${{ inputs.mode }}
+          DESTINATION: ${{ steps.resolve.outputs.destination }}
+          FILENAME: ${{ steps.resolve.outputs.filename }}
+          TOOL: ${{ steps.resolve.outputs.tool }}
+          VERSION: ${{ steps.resolve.outputs.version }}
+          SOURCE_URL: ${{ steps.resolve.outputs.url }}
+          ASSET_URL: ${{ steps.release.outputs.asset_url }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+        run: python scripts/record.py
+      - name: Commit metadata and small files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "vesper-fetch[bot]"
+          git config user.email "vesper-fetch[bot]@users.noreply.github.com"
+          git add metadata/index.json downloads/
+          if git diff --cached --quiet; then echo "No repository changes to commit"; else git commit -m "fetch: publish request $GITHUB_RUN_ID"; git push; fi
