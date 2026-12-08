@@ -3,6 +3,21 @@
   "repository": "AiLoverDevq/vesper-fetch",
   "items": [
     {
+      "id": "48093376362",
+      "name": "ghidra_12.2_PUBLIC_20261016.zip",
+      "mode": "url",
+      "tool": null,
+      "version": null,
+      "path": "tools/ghidra/ghidra_12.2_PUBLIC_20261016.zip",
+      "stored_path": "",
+      "storage": "release",
+      "bytes": 569712708,
+      "sha256": "2c2cd776db3c1f6a097ba418922378ac3649cadd5e844a6f5f088ae628a7be67",
+      "source_url": "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip",
+      "download_url": "https://github.com/AiLoverDevq/vesper-fetch/releases/download/fetch-48093376362/ghidra_12.2_PUBLIC_20261016.zip",
+      "created_at": "6"
+    },
+    {
       "id": "48092978856",
       "name": "temurin-jdk-25-linux-x64.tar.gz",
       "mode": "tool",
