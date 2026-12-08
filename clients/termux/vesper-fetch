@@ -99,6 +99,20 @@ except Exception:
             print(f"Daytona transfer attempt {attempt+1} failed; retrying...")
             time.sleep(2**attempt)
     raise SystemExit("Daytona transfer failed after 3 attempts; no unverified file was promoted")
+def sync():
+    import shlex
+    repo_url=f"https://github.com/{REPO}.git"; path=REMOTE_HOME+"/vesper-fetch"
+    remote=("if [ -d "+shlex.quote(path+"/.git")+" ]; then git -C "+shlex.quote(path)+
+            " pull --ff-only; else git clone --depth 1 "+shlex.quote(repo_url)+" "+shlex.quote(path)+"; fi")
+    cmd=["daytona","ssh","Compiler","--",remote]
+    for attempt in range(3):
+        result=subprocess.run(cmd,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+        if result.stdout: print(result.stdout,end="")
+        if result.returncode==0: return
+        if attempt<2:
+            print(f"Daytona sync attempt {attempt+1} failed; retrying...")
+            time.sleep(2**attempt)
+    raise SystemExit("Could not sync Vesper Fetch into Daytona after 3 attempts")
 def main():
     p=argparse.ArgumentParser(prog="vesper-fetch",description="Reliable downloader and transfer manager for VSP OPS / Daytona")
     s=p.add_subparsers(dest="action",required=True)
@@ -141,10 +155,7 @@ def main():
         for x in get_index().get("items",[]):
             print(f'{x["id"]:>10}  {x.get("tool") or "url":24} {x.get("version") or "":10} {x["bytes"]:>12}  {x["path"]}')
     elif a.action=="sync":
-        repo_url=f"https://github.com/{REPO}.git"; path=REMOTE_HOME+"/vesper-fetch"
-        exists=subprocess.run(["daytona","ssh","Compiler","--","test","-d",path+"/.git"],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
-        if exists.returncode==0: call(["daytona","ssh","Compiler","--","git","-C",path,"pull","--ff-only"])
-        else: call(["daytona","ssh","Compiler","--","git","clone","--depth","1",repo_url,path])
+        sync()
     elif a.action=="get":
         item=find_item(a.id); print("Daytona file:",fetch_to_daytona(item))
     elif a.action=="pull":
@@ -177,9 +188,7 @@ def main():
         watch(rid); item=find_item(rid)
         if item.get("tool")!=a.tool: raise SystemExit("Workflow metadata does not match requested tool")
         path=REMOTE_HOME+"/vesper-fetch"
-        exists=subprocess.run(["daytona","ssh","Compiler","--","test","-d",path+"/.git"],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
-        if exists.returncode==0: call(["daytona","ssh","Compiler","--","git","-C",path,"pull","--ff-only"])
-        else: call(["daytona","ssh","Compiler","--","git","clone","--depth","1",f"https://github.com/{REPO}.git",path])
+        sync()
         archive=fetch_to_daytona(item)
         call(["daytona","ssh","Compiler","--","bash",path+"/scripts/install_tool.sh",a.tool,str(item.get("version") or "latest"),archive])
         print("Installed in Daytona Compiler:",a.tool,item.get("version"))
