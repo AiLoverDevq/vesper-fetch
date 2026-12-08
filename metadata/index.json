@@ -3,6 +3,21 @@
   "repository": "AiLoverDevq/vesper-fetch",
   "items": [
     {
+      "id": "48092978856",
+      "name": "temurin-jdk-25-linux-x64.tar.gz",
+      "mode": "tool",
+      "tool": "temurin",
+      "version": "25",
+      "path": "tools/jdk/25/temurin-jdk-25-linux-x64.tar.gz",
+      "stored_path": "",
+      "storage": "release",
+      "bytes": 141362230,
+      "sha256": "760f91b22c3efc9bd1b64ff950598231be82928cc807e30691a0e7a2995a62c0",
+      "source_url": "https://api.adoptium.net/v3/binary/latest/25/ga/linux/x64/jdk/hotspot/normal/eclipse",
+      "download_url": "https://github.com/AiLoverDevq/vesper-fetch/releases/download/fetch-48092978856/temurin-jdk-25-linux-x64.tar.gz",
+      "created_at": "5"
+    },
+    {
       "id": "48091077299",
       "name": "Python.gitignore",
       "mode": "url",
